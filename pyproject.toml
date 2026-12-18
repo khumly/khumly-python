@@ -1,0 +1,36 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "khumly"
+version = "0.1.0"
+description = "Official Python SDK for the Khumly Agent API: your Khumly AI agent inside any system."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.9"
+authors = [{ name = "Khumly", email = "hello@khumly.com" }]
+keywords = ["khumly", "ai", "agent", "sdk", "api", "openai-compatible", "sse"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Software Development :: Libraries",
+  "Typing :: Typed",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://agent.khumly.com/docs/sdk/python"
+Documentation = "https://agent.khumly.com/docs"
+Source = "https://github.com/khumly/khumly-python"
+Issues = "https://github.com/khumly/khumly-python/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/khumly"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/khumly", "tests", "README.md", "LICENSE", "pyproject.toml"]
