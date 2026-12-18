@@ -13,10 +13,8 @@ chat bot, a cron job. The same agent as on khumly.com/ai, with the same tools, f
 Works today, from Khumly's own package index:
 
 ```sh
-pip install khumly --extra-index-url https://agent.khumly.com/pypi/simple/
+pip install khumly
 ```
-
-Coming to PyPI: `pip install khumly` (the same package; not on PyPI yet).
 
 Or straight from this repository: `pip install git+https://github.com/khumly/khumly-python.git`.
 
