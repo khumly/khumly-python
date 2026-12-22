@@ -7,7 +7,7 @@ authors:
   - name: "Khumly"
     website: "https://khumly.com"
     email: "hello@khumly.com"
-version: "0.2.0"
+version: "0.3.0"
 license: MIT
 repository-code: "https://github.com/khumly/khumly-python"
 url: "https://agent.khumly.com/docs/sdk/python"

@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "khumly"
-version = "0.2.0"
+version = "0.3.0"
 description = "Official Python SDK for the Khumly Agent API: your Khumly AI agent inside any system."
 readme = "README.md"
 license = "MIT"

@@ -118,7 +118,7 @@ class MockAPI:
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     pass
 
-            do_GET = do_POST = do_PATCH = do_DELETE = _serve
+            do_GET = do_POST = do_PATCH = do_PUT = do_DELETE = _serve
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -444,13 +444,13 @@ class TestTools(Base):
         self.assertEqual((self.api.calls[-1].method, self.api.calls[-1].path), ("GET", "/v1/plugins/mine"))
 
     def test_version_and_scopes(self) -> None:
-        self.assertEqual(__version__, "0.2.0")
+        self.assertEqual(__version__, "0.3.0")
         with open(os.path.join(os.path.dirname(__file__), "..", "pyproject.toml"), encoding="utf-8") as f:
-            self.assertIn('version = "0.2.0"', f.read())
+            self.assertIn('version = "0.3.0"', f.read())
         self.route(lambda r, n: Reply(200, {"object": "list", "data": []}))
         self.assertEqual(self.client.tools.list(), [])
-        self.assertEqual(self.api.calls[0].headers["x-khumly-sdk"], "python/0.2.0")
-        self.assertEqual(self.api.calls[0].headers["user-agent"], "khumly-python/0.2.0")
+        self.assertEqual(self.api.calls[0].headers["x-khumly-sdk"], "python/0.3.0")
+        self.assertEqual(self.api.calls[0].headers["user-agent"], "khumly-python/0.3.0")
         self.assertIn("books:write", GROUP_SCOPES)
         self.assertNotIn("plugins:write", GROUP_SCOPES)
 
@@ -470,6 +470,182 @@ TURN = (
     + frame("done", {"session_id": S, "message_id": M, "state": "done", "output_text": "ยอดขายวันนี้\nรวม 12,400 บาท"})
     + frame("text", {"session_id": S, "text": "never read", "turn": 2, "step": 1})
 )
+
+
+class TestPluginNamespaces(Base):
+    """omnichannel and content: the method, path, query and body each call sends."""
+
+    def record(self, answers: Optional[Dict[str, Any]] = None) -> None:
+        answers = answers or {}
+
+        def h(r: Req, n: int) -> Reply:
+            key = f"{r.method} {r.path[len('/v1'):]}"
+            return Reply(200, answers.get(key, {"ok": True}))
+
+        self.route(h)
+
+    def last(self) -> Any:
+        c = self.api.calls[-1]
+        return (c.method, c.path[len("/v1") :], c.query, c.json)
+
+    def test_omnichannel_switch_bridge_channels_jobs(self) -> None:
+        self.record({"GET /omnichannel/on": {"on": True}})
+        o = self.client.omnichannel
+        self.assertTrue(o.on())
+        self.assertEqual(self.last(), ("GET", "/omnichannel/on", {}, None))
+        o.run_bridge(channels=["tiktok", "discord"], count_per_channel=3, pause_at_stages=["schedule_and_publish"])
+        self.assertEqual(self.last(), ("POST", "/omnichannel/jobs/bridge", {}, {"channels": ["tiktok", "discord"], "count_per_channel": 3, "pause_at_stages": ["schedule_and_publish"]}))
+        o.channels.connect(platform="discord", credentials={"webhook_url": "https://discord.example/hook"})
+        self.assertEqual(self.last()[3], {"platform": "discord", "credentials": {"webhook_url": "https://discord.example/hook"}})
+        o.channels.disconnect("ks:tiktok")
+        self.assertEqual(self.last(), ("DELETE", "/omnichannel/channels/ks%3Atiktok", {}, None))
+        o.channels.sync_history("acc_1", lookback_days=14)
+        self.assertEqual(self.last(), ("POST", "/omnichannel/channels/acc_1/sync-history", {}, {"lookback_days": 14}))
+        o.jobs.list(status="paused", limit=5)
+        self.assertEqual(self.last(), ("GET", "/omnichannel/jobs", {"status": "paused", "limit": "5"}, None))
+        o.jobs.resume("job_a1", accept_credits=12)
+        self.assertEqual(self.last()[3], {"accept_credits": 12})
+        o.jobs.resume("job_a1")
+        self.assertEqual(self.last()[3], {})
+        o.jobs.rewind("job_a1", "angle_matrix_planning", run=True)
+        self.assertEqual(self.last(), ("POST", "/omnichannel/jobs/job_a1/rewind", {}, {"to_stage": "angle_matrix_planning", "run": True}))
+        o.jobs.reset("job_a1", "all")
+        self.assertEqual(self.last()[3], {"scope": "all"})
+
+    def test_omnichannel_items_analytics_ads(self) -> None:
+        self.record(
+            {
+                "GET /omnichannel/items/item_x1": {"item": {"item_id": "item_x1", "version": 4}, "versions": []},
+                "GET /omnichannel/channels": {"platforms": [], "connected": [{"account_id": "ks:tiktok", "platform": "tiktok"}, {"account_id": "acc_9", "platform": "slack"}]},
+                "POST /omnichannel/analytics/insights": {"reportId": "report_1"},
+            }
+        )
+        o = self.client.omnichannel
+        o.items.list(status="draft", campaign_id="camp_1", limit=20)
+        self.assertEqual(self.last(), ("GET", "/omnichannel/items", {"status": "draft", "campaign_id": "camp_1", "limit": "20"}, None))
+        o.items.update("item_x1", 4, payload={"text": "hi"})
+        self.assertEqual(self.last(), ("PATCH", "/omnichannel/items/item_x1", {}, {"payload": {"text": "hi"}, "version": 4}))
+        before = len(self.api.calls)
+        o.items.update_prompt("item_x1", "imgp_1", instruction="warmer light")
+        self.assertEqual([c.method for c in self.api.calls[before:]], ["GET", "PATCH"])
+        self.assertEqual(self.last(), ("PATCH", "/omnichannel/items/item_x1/prompts/imgp_1", {}, {"instruction": "warmer light", "version": 4}))
+        o.items.publish("item_x1", confirm_credits=3, dry_run=True)
+        self.assertEqual(self.last()[3], {"confirm_credits": 3, "dry_run": True})
+        o.items.rollback("item_x1", 2, 4)
+        self.assertEqual(self.last(), ("POST", "/omnichannel/items/item_x1/rollback/2", {}, {"version": 4}))
+        with self.assertRaises(KhumlyError):
+            o.items.rollback("item_x1", 0, 4)
+        o.items.delete("item_x1", hard=True)
+        self.assertEqual(self.last(), ("DELETE", "/omnichannel/items/item_x1", {"hard": "1"}, None))
+        start = len(self.api.calls)
+        rep = o.analytics.sync_and_analyze(["tiktok"], timezone="Asia/Singapore")
+        self.assertEqual(rep["reportId"], "report_1")
+        self.assertEqual(
+            [f"{c.method} {c.path[len('/v1'):]}" for c in self.api.calls[start:]],
+            ["GET /omnichannel/channels", "POST /omnichannel/channels/ks%3Atiktok/sync-history", "POST /omnichannel/analytics/insights"],
+        )
+        self.assertEqual(self.last()[3], {"channels": ["tiktok"], "lookback_days": 30, "timezone": "Asia/Singapore"})
+        o.analytics.insights(channels=["tiktok", "youtube"], lookback_days=60)
+        self.assertEqual(self.last()[2], {"channels": "tiktok,youtube", "lookback_days": "60"})
+        o.intel.keyword_gap(our_keywords=["ai agent"], competitor_keywords=["ai assistant"])
+        self.assertEqual(self.last(), ("POST", "/omnichannel/intel/keyword-gap", {}, {"our_keywords": ["ai agent"], "competitor_keywords": ["ai assistant"]}))
+        o.ads.list("pending_approval")
+        self.assertEqual(self.last()[2], {"status": "pending_approval"})
+        o.ads.approve_launch("ad_1", "reject", version=2, note="not now")
+        self.assertEqual(self.last(), ("POST", "/omnichannel/ads/ad_1/approve-launch", {}, {"decision": "reject", "version": 2, "note": "not now"}))
+
+    def test_content_jobs_and_posts(self) -> None:
+        self.record({"GET /content/on": {"on": False}})
+        ct = self.client.content
+        self.assertFalse(ct.on())
+        ct.run_bridge("AI for soi shops", locales=["en", "th"], aso_target_app_id="com.khumly.android", pause_at_stages=["audit"])
+        self.assertEqual(self.last(), ("POST", "/content/jobs/bridge", {}, {"topic": "AI for soi shops", "locales": ["en", "th"], "aso_target_app_id": "com.khumly.android", "pause_at_stages": ["audit"]}))
+        ct.jobs.get("job_abc234567", since=1700)
+        self.assertEqual(self.last(), ("GET", "/content/jobs/job_abc234567", {"since": "1700"}, None))
+        ct.jobs.resume("job_abc234567", from_stage="audit", accept_credits=5)
+        self.assertEqual(self.last()[3], {"from_stage": "audit", "accept_credits": 5})
+        ct.jobs.reset("job_abc234567", scope="all")
+        self.assertEqual(self.last(), ("POST", "/content/jobs/job_abc234567/reset", {}, {"scope": "all", "confirm": "job_abc234567"}))
+        ct.posts.list(q="agent", include_deleted=True, limit=10)
+        self.assertEqual(self.last(), ("GET", "/content/posts", {"q": "agent", "include_deleted": "true", "limit": "10"}, None))
+        P = "post_abc234567"
+        ct.posts.delete(P, mode="hard", confirm=P, purge=True, expected_version=7)
+        self.assertEqual(self.last(), ("DELETE", f"/content/posts/{P}", {"mode": "hard", "confirm": P, "purge": "true"}, None))
+        self.assertEqual(self.api.calls[-1].headers.get("if-match"), '"7"')
+        ct.posts.delete(P)
+        self.assertEqual(self.last()[2], {"mode": "soft"})
+        self.assertIsNone(self.api.calls[-1].headers.get("if-match"))
+        ct.posts.rollback(P, 3)
+        self.assertEqual(self.last(), ("POST", f"/content/posts/{P}/rollback/3", {}, {}))
+        ct.posts.restore(P)
+        self.assertEqual(self.last()[1], f"/content/posts/{P}/restore")
+
+    def test_content_blocks_schemas_media_export(self) -> None:
+        def h(r: Req, n: int) -> Reply:
+            if r.path.endswith("/export"):
+                if r.query.get("format") == "all":
+                    return Reply(200, {"html": "<h1>Title</h1>", "md": "# Title\n"})
+                return Reply(200, "# Title\n".encode("utf-8"), {"content-type": "text/markdown; charset=utf-8"})
+            return Reply(200, {"ok": True})
+
+        self.route(h)
+        ct = self.client.content
+        P = "post_abc234567"
+        ct.blocks.update(P, "blk_03", instruction="shorter")
+        self.assertEqual(self.last(), ("PATCH", f"/content/posts/{P}/blocks/blk_03", {}, {"instruction": "shorter"}))
+        ct.blocks.delete(P, "blk_04", item=2)
+        self.assertEqual(self.last(), ("DELETE", f"/content/posts/{P}/blocks/blk_04", {"item": "2"}, None))
+        ct.upsert_schema(P, "FAQPage", {"a": 1})
+        self.assertEqual(self.last(), ("POST", f"/content/posts/{P}/schemas", {}, {"type": "FAQPage", "payload": {"a": 1}}))
+        ct.upsert_schema(P, None, {"a": 2}, schema_id="sch_1")
+        self.assertEqual(self.last(), ("PATCH", f"/content/posts/{P}/schemas/sch_1", {}, {"payload": {"a": 2}}))
+        ct.generate_media(P, aspect="16:9")
+        self.assertEqual(self.last(), ("POST", f"/content/posts/{P}/media/generate", {}, {"aspect": "16:9"}))
+        ct.generate_media(P, accept_credits=40)
+        self.assertEqual(self.last()[3], {"accept_credits": 40})
+        ct.replace_media(P, "https://cdn.example/a.png", "A shop")
+        self.assertEqual(self.last(), ("POST", f"/content/posts/{P}/media", {}, {"url": "https://cdn.example/a.png", "alt": "A shop"}))
+        ct.replace_media(P, "https://cdn.example/b.png", "B", block_id="blk_07")
+        self.assertEqual(self.last()[:2], ("PUT", f"/content/posts/{P}/media/blk_07"))
+        ct.publish(P, target="export", ping_indexnow=True, generate_syndication=True)
+        self.assertEqual(self.last()[3], {"ping_indexnow": True, "generate_syndication": True, "target": "export"})
+        ct.unpublish(P, confirm=P)
+        self.assertEqual(self.last(), ("POST", f"/content/posts/{P}/unpublish", {}, {"confirm": P}))
+        self.assertEqual(ct.export(P, "md"), "# Title\n")
+        self.assertEqual(self.last()[2], {"format": "md"})
+        self.assertEqual(ct.export(P), {"html": "<h1>Title</h1>", "md": "# Title\n"})
+
+    def test_publish_storefront_items_versions(self) -> None:
+        self.record()
+        p = self.client.publish
+        i = "0b0b0b0b-0000-4000-8000-0000000000aa"
+        p.overview()
+        self.assertEqual(self.last(), ("GET", "/publish", {}, None))
+        p.update_storefront(name="My shop")
+        self.assertEqual(self.last(), ("PUT", "/publish/storefront", {}, {"name": "My shop"}))
+        p.items.list(type="digital", limit=10, q=None)
+        self.assertEqual(self.last(), ("GET", "/publish/items", {"type": "digital", "limit": "10"}, None))
+        p.items.create("digital", "Icon pack", tags=["icons"])
+        self.assertEqual(self.last(), ("POST", "/publish/items", {}, {"type": "digital", "title": "Icon pack", "tags": ["icons"]}))
+        p.upload_file(b"\x01\x02\x03", filename="icons v1.zip")
+        up = self.api.calls[-1]
+        self.assertEqual((up.method, up.path), ("POST", "/v1/publish/files"))
+        self.assertEqual(up.headers["x-file-name"], "icons%20v1.zip")
+        self.assertEqual(up.headers["content-type"], "application/zip")
+        self.assertEqual(up.body, b"\x01\x02\x03")
+        p.items.add_version(i, "1.0.0", [{"name": "icons.zip", "r2_key": "market/files/u/abc", "sha256": "abc", "bytes": 3}], release=True)
+        self.assertEqual(self.last()[1], f"/publish/items/{i}/versions")
+        self.assertEqual(self.last()[3]["version"], "1.0.0")
+        p.items.release(i, "1.0.0")
+        self.assertEqual(self.last(), ("POST", f"/publish/items/{i}/versions/1.0.0/release", {}, {}))
+        p.items.set_plans(i, [{"model": "one_time", "price": 99, "currency": "THB"}])
+        self.assertEqual(self.last()[1], f"/publish/items/{i}/plans")
+        p.items.publish(i, "2026-12")
+        self.assertEqual(self.last(), ("POST", f"/publish/items/{i}/publish", {}, {"accept_policy": True, "policy_version": "2026-12"}))
+        p.items.unpublish(i)
+        self.assertEqual(self.last(), ("POST", f"/publish/items/{i}/unpublish", {}, {}))
+        with self.assertRaises(KhumlyError):
+            p.upload_file(b"", filename="empty.zip")
 
 
 class TestStreams(Base):

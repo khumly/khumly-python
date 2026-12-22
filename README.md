@@ -20,7 +20,7 @@ Zero dependencies (standard library only) · Python 3.9+ · typed (`py.typed`) �
 pip install khumly
 ```
 
-> **Version note.** This repository is version 0.2.0; PyPI serves 0.1.0 today. Everything here works
+> **Version note.** This repository is version 0.3.0; PyPI serves 0.1.0 today. Everything here works
 > with 0.1.0 except the rows marked newer than 0.1.0 in the table below, which reach PyPI with the
 > next release. To use this repository's version now: `pip install git+https://github.com/khumly/khumly-python.git`.
 
@@ -226,6 +226,60 @@ if not found.is_error:
 mine = client.plugins.mine()
 if not mine.is_error:
     print([p.ref for p in mine.result.plugins if p.on])
+```
+
+### 9. Omnichannel
+
+`client.omnichannel` turns one brief into posts for many channels (TikTok, Instagram, Facebook, YouTube, X, Threads,
+LinkedIn, Discord, Slack, Telegram, custom connectors). It also covers jobs you can pause, rewind and reset, items
+with versions and duplicate checks, analytics, intel from the sources you give, and ad plans.
+
+It is behind the owner's switch and **off by default**: until it is on for your account, every call raises
+`KhumlyError` `not_found` (404) except `on()`. Nothing is posted or spent without the owner's confirmation. The bridge
+stops before anything is scheduled. A paid post first answers `needs_confirmation` with its credits. An ad plan is only
+a draft: Khumly never launches it or spends on it. Your approval just marks it ready for you to launch in your own ad
+account.
+
+```python
+if client.omnichannel.on():
+    job = client.omnichannel.run_bridge(channels=["tiktok", "discord"], topic="Our new menu", count_per_channel=2)
+    drafts = client.omnichannel.items.list(status="draft")["items"]   # review, then items.approve / items.publish
+```
+
+### 10. Content studio
+
+`client.content` runs the content studio (SEO, AEO, GEO, ASO). It covers the article bridge and its jobs, posts made
+of blocks with versions, meta and JSON-LD, the 4-pillar audit, publish and export.
+
+It is behind the owner's switch and **off by default** (every call but `on()` raises `not_found` until it is on).
+Nothing is published or spent without the owner's confirmation. The hero image first answers its price
+(`needs_accept`) and is made only when you pass that price back as `accept_credits`.
+
+```python
+job = client.content.run_bridge("How soi shops use AI", locales=["en"], pause_at_stages=["audit"])
+status = client.content.jobs.get(job["job_id"])        # its stage and every checkpoint
+# once it has stopped at the audit:
+markdown = client.content.export(job["post_id"], "md")
+```
+
+Answers are plain dicts, as the API gives them (see the API reference). The key needs the `chat` scope for both.
+
+### 11. Khumly Publish (sell from outside)
+
+`client.publish` lists digital files and APIs in **your own storefront** from a CI job or a script: create a draft,
+upload files (up to 100 MB each), add a version, set plans and list it. The key needs the `publish:write` scope
+(`publish:read` to read only). Plugins and games are built and published from the Khumly assistant's chat.
+
+Listing needs the seller policy accepted (a `428 policy_required` answer names the current version). A paid listing
+is reviewed first, the level-1 scan decides whether a version is released now, and payout accounts and money stay in
+Khumly. Every call raises `not_found` until Khumly opens Publish to the account.
+
+```python
+item = client.publish.items.create("digital", "Line icon pack")
+f = client.publish.upload_file("dist/icons.zip")
+client.publish.items.add_version(item["id"], "1.0.0", [{**f, "name": "icons.zip"}], release=True)
+client.publish.items.set_plans(item["id"], [{"model": "one_time", "price": 4, "currency": "USD"}])
+client.publish.items.publish(item["id"], policy_version="<the current version>")
 ```
 
 ### Errors

@@ -607,6 +607,470 @@ class Plugins:
         return ToolCallResult.from_dict(self._t.json("GET", "/plugins/mine"), MyPlugins.from_dict)
 
 
+def _given(fields: Mapping[str, Any]) -> Dict[str, Any]:
+    """The fields that were given (``None`` left out)."""
+    return {k: v for k, v in fields.items() if v is not None}
+
+
+def _version(v: int) -> str:
+    """A version number in a path."""
+    if isinstance(v, bool) or not isinstance(v, int) or v < 1:
+        raise KhumlyError(0, "bad_request", "a version is a whole number from 1")
+    return str(v)
+
+
+def _list_query(query: Mapping[str, Any]) -> Dict[str, Any]:
+    """A query where a list becomes a comma list."""
+    return {k: (",".join(str(x) for x in v) if isinstance(v, (list, tuple)) else v) for k, v in query.items()}
+
+
+def _if_match(expected_version: Optional[int]) -> Optional[Dict[str, str]]:
+    return {"if-match": f'"{int(expected_version)}"'} if expected_version is not None else None
+
+
+class _OmniChannels:
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self) -> Dict[str, Any]:
+        """``{"platforms", "connected"}`` (credentials masked)."""
+        return self._t.json("GET", "/omnichannel/channels") or {}
+
+    def connect(self, **fields: Any) -> Dict[str, Any]:
+        """``platform``, ``credentials``, ``config``, ``connector``, ``name``, ``workspace``, ``verify``.
+
+        Khumly Social's platforms answer a ``connect_url`` to open.
+        """
+        return self._t.json("POST", "/omnichannel/channels/connect", json_body=fields) or {}
+
+    def disconnect(self, account_id: str) -> Dict[str, Any]:
+        return self._t.json("DELETE", f"/omnichannel/channels/{_seg(account_id)}") or {}
+
+    def sync_history(self, account_id: str, lookback_days: Optional[int] = None, **fields: Any) -> Dict[str, Any]:
+        """Read a channel's history (connections that can), or import ``posts`` with their numbers."""
+        body = _given({"lookback_days": lookback_days, **fields})
+        return self._t.json("POST", f"/omnichannel/channels/{_seg(account_id)}/sync-history", json_body=body) or {}
+
+    def templates(self) -> Dict[str, Any]:
+        """Templates for custom connectors."""
+        return self._t.json("GET", "/omnichannel/connectors/templates") or {}
+
+
+class _OmniJobs:
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self, status: Optional[str] = None, limit: Optional[int] = None) -> Dict[str, Any]:
+        return self._t.json("GET", "/omnichannel/jobs", query={"status": status, "limit": limit}) or {}
+
+    def get(self, job_id: str) -> Dict[str, Any]:
+        return self._t.json("GET", f"/omnichannel/jobs/{_seg(job_id)}") or {}
+
+    def pause(self, job_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/jobs/{_seg(job_id)}/pause", json_body={}) or {}
+
+    def resume(self, job_id: str, accept_credits: Optional[float] = None) -> Dict[str, Any]:
+        """``accept_credits``: the price a paid stage asked for, to go on with it."""
+        return self._t.json("POST", f"/omnichannel/jobs/{_seg(job_id)}/resume", json_body=_given({"accept_credits": accept_credits})) or {}
+
+    def rewind(self, job_id: str, to_stage: str, run: Optional[bool] = None) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/jobs/{_seg(job_id)}/rewind", json_body=_given({"to_stage": to_stage, "run": run})) or {}
+
+    def cancel(self, job_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/jobs/{_seg(job_id)}/cancel", json_body={}) or {}
+
+    def reset(self, job_id: str, scope: str = "stage") -> Dict[str, Any]:
+        """``scope``: ``"stage"`` or ``"all"``."""
+        return self._t.json("POST", f"/omnichannel/jobs/{_seg(job_id)}/reset", json_body={"scope": scope}) or {}
+
+
+class _OmniItems:
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self, **query: Any) -> Dict[str, Any]:
+        """``status``, ``channel``, ``campaign_id``, ``job_id``, ``workspace``, ``limit``, ``offset``."""
+        return self._t.json("GET", "/omnichannel/items", query=query) or {}
+
+    def get(self, item_id: str) -> Dict[str, Any]:
+        """``{"item", "versions"}``."""
+        return self._t.json("GET", f"/omnichannel/items/{_seg(item_id)}") or {}
+
+    def create_batch(self, **fields: Any) -> Dict[str, Any]:
+        """``items`` stored as given (checked for duplicates), or a brief (``channels``, ``topic``, …) the AI writes from."""
+        return self._t.json("POST", "/omnichannel/items/batch", json_body=fields) or {}
+
+    def update(self, item_id: str, version: int, **patch: Any) -> Dict[str, Any]:
+        """Change part of an item; ``version`` is the one you read (a newer one answers 409)."""
+        return self._t.json("PATCH", f"/omnichannel/items/{_seg(item_id)}", json_body={**patch, "version": version}) or {}
+
+    def update_prompt(self, item_id: str, prompt_id: str, version: Optional[int] = None, **fields: Any) -> Dict[str, Any]:
+        """One AI image/video prompt, by ``instruction`` or fields; the item's version is read first when not given."""
+        v = version if version is not None else ((self.get(item_id).get("item") or {}).get("version"))
+        return self._t.json("PATCH", f"/omnichannel/items/{_seg(item_id)}/prompts/{_seg(prompt_id)}", json_body=_given({**fields, "version": v})) or {}
+
+    def render_media(self, item_id: str, prompt_id: Optional[str] = None) -> Dict[str, Any]:
+        """Render an item's media (phase 1: 409 ``renderer_not_connected``, the prompts are kept)."""
+        return self._t.json("POST", f"/omnichannel/items/{_seg(item_id)}/render-media", json_body=_given({"prompt_id": prompt_id})) or {}
+
+    def approve(self, item_id: str, version: Optional[int] = None) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/items/{_seg(item_id)}/approve", json_body=_given({"version": version})) or {}
+
+    def publish(self, item_id: str, at: Optional[str] = None, confirm_credits: Optional[float] = None, dry_run: bool = False, version: Optional[int] = None) -> Dict[str, Any]:
+        """Post an approved item now (or at ``at``). A paid channel answers ``needs_confirmation`` first: pass its credits as ``confirm_credits``."""
+        body = _given({"at": at, "confirm_credits": confirm_credits, "dry_run": dry_run or None, "version": version})
+        return self._t.json("POST", f"/omnichannel/items/{_seg(item_id)}/publish", json_body=body) or {}
+
+    def schedule(self, item_id: str, at: Optional[str] = None, confirm_credits: Optional[float] = None) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/items/{_seg(item_id)}/schedule", json_body=_given({"at": at, "confirm_credits": confirm_credits})) or {}
+
+    def unschedule(self, item_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/items/{_seg(item_id)}/unschedule", json_body={}) or {}
+
+    def unpublish(self, item_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/items/{_seg(item_id)}/unpublish", json_body={}) or {}
+
+    def rollback(self, item_id: str, to_version: int, current_version: int) -> Dict[str, Any]:
+        """Back to ``to_version``; ``current_version`` is the one you read."""
+        return self._t.json("POST", f"/omnichannel/items/{_seg(item_id)}/rollback/{_version(to_version)}", json_body={"version": current_version}) or {}
+
+    def delete(self, item_id: str, hard: bool = False) -> Dict[str, Any]:
+        """Soft delete (restorable with ``rollback``), or ``hard``."""
+        return self._t.json("DELETE", f"/omnichannel/items/{_seg(item_id)}", query={"hard": "1"} if hard else None) or {}
+
+    def dedupe_check(self, item_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/items/{_seg(item_id)}/dedupe-check", json_body={}) or {}
+
+
+class _OmniAnalytics:
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def sync_and_analyze(self, channels: List[str], lookback_days: int = 30, timezone: Optional[str] = None) -> Dict[str, Any]:
+        """Pull each channel's history (connections that can read it), then save a report. ``reportId`` is in the answer."""
+        connected = (self._t.json("GET", "/omnichannel/channels") or {}).get("connected") or []
+        for c in connected:
+            if isinstance(c, dict) and c.get("platform") in channels and c.get("account_id"):
+                self._t.json("POST", f"/omnichannel/channels/{_seg(c['account_id'])}/sync-history", json_body={"lookback_days": lookback_days})
+        body = _given({"channels": list(channels), "lookback_days": lookback_days, "timezone": timezone})
+        return self._t.json("POST", "/omnichannel/analytics/insights", json_body=body) or {}
+
+    def insights(self, **query: Any) -> Dict[str, Any]:
+        """Computed now, not saved: ``channels`` (a list or a comma list), ``lookback_days``, ``timezone``, ``workspace``."""
+        return self._t.json("GET", "/omnichannel/analytics/insights", query=_list_query(query)) or {}
+
+    def save_insights(self, **fields: Any) -> Dict[str, Any]:
+        """Compute and save a report: ``channels``, ``lookback_days``, ``timezone``, ``summary``, ``locale``."""
+        return self._t.json("POST", "/omnichannel/analytics/insights", json_body=fields) or {}
+
+    def winning_patterns(self) -> Dict[str, Any]:
+        return self._t.json("GET", "/omnichannel/analytics/winning-patterns") or {}
+
+    def report(self, report_id: str) -> Dict[str, Any]:
+        return self._t.json("GET", f"/omnichannel/analytics/reports/{_seg(report_id)}") or {}
+
+
+class _OmniIntel:
+    """Intel from the sources you give (no web search of its own: none answers ``needs_sources``)."""
+
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def news_scan(self, **fields: Any) -> Dict[str, Any]:
+        """``topics``, ``sources``, ``locale``."""
+        return self._t.json("POST", "/omnichannel/intel/news-scan", json_body=fields) or {}
+
+    def competitor_compare(self, **fields: Any) -> Dict[str, Any]:
+        """``competitors``, ``channels``."""
+        return self._t.json("POST", "/omnichannel/intel/competitor-compare", json_body=fields) or {}
+
+    def keyword_gap(self, **fields: Any) -> Dict[str, Any]:
+        """``our_keywords``, ``competitor_keywords``, ``competitor_texts``, ``competitors``, ``our_texts``."""
+        return self._t.json("POST", "/omnichannel/intel/keyword-gap", json_body=fields) or {}
+
+
+class _OmniAds:
+    """Ad plans: drafts and the owner's decision only. No ad platform is called and nothing is spent."""
+
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self, status: Optional[str] = None) -> Dict[str, Any]:
+        return self._t.json("GET", "/omnichannel/ads", query={"status": status} if status else None) or {}
+
+    def get(self, ad_id: str) -> Dict[str, Any]:
+        return self._t.json("GET", f"/omnichannel/ads/{_seg(ad_id)}") or {}
+
+    def draft_from_winner(self, **fields: Any) -> Dict[str, Any]:
+        """``item_id``, ``platforms``, ``budget``, ``audience``, ``force``."""
+        return self._t.json("POST", "/omnichannel/ads/draft-from-winner", json_body=fields) or {}
+
+    def update(self, ad_id: str, version: int, **patch: Any) -> Dict[str, Any]:
+        return self._t.json("PATCH", f"/omnichannel/ads/{_seg(ad_id)}", json_body={**patch, "version": version}) or {}
+
+    def request_approval(self, ad_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/omnichannel/ads/{_seg(ad_id)}/request-approval", json_body={}) or {}
+
+    def approve_launch(self, ad_id: str, decision: str = "approve", version: Optional[int] = None, note: Optional[str] = None) -> Dict[str, Any]:
+        """The key owner's decision (``"approve"`` or ``"reject"``). It records the decision only: nothing is launched or spent."""
+        body = _given({"decision": decision, "version": version, "note": note})
+        return self._t.json("POST", f"/omnichannel/ads/{_seg(ad_id)}/approve-launch", json_body=body) or {}
+
+
+class Omnichannel:
+    """ปลั๊กอินออมนิแชนแนล (omnichannel): channels, the 8-stage bridge and its jobs, items, analytics, intel, ad plans.
+
+    Behind the owner's switch, off by default: every route but ``on()`` answers 404 until it is on. Nothing is
+    posted or spent without the owner's yes: a paid post answers ``needs_confirmation`` with its credits first, and an
+    ad plan is a draft that Khumly never launches. Answers are plain dicts (see the API reference).
+    """
+
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+        self.channels = _OmniChannels(t)
+        self.jobs = _OmniJobs(t)
+        self.items = _OmniItems(t)
+        self.analytics = _OmniAnalytics(t)
+        self.intel = _OmniIntel(t)
+        self.ads = _OmniAds(t)
+
+    def on(self) -> bool:
+        """Whether the plugin is open to this account (the one route that answers while the switch is off)."""
+        return (self._t.json("GET", "/omnichannel/on") or {}).get("on") is True
+
+    def overview(self) -> Dict[str, Any]:
+        return self._t.json("GET", "/omnichannel") or {}
+
+    def about(self) -> Dict[str, Any]:
+        """The stages, platforms, connector templates and dedupe method (no account data)."""
+        return self._t.json("GET", "/omnichannel/about") or {}
+
+    def prompt(self) -> Dict[str, Any]:
+        """The orchestration prompt the assistant follows."""
+        return self._t.json("GET", "/omnichannel/prompt") or {}
+
+    def run_bridge(self, **fields: Any) -> Dict[str, Any]:
+        """``channels`` (required), ``count_per_channel``, ``use_insights_from``, ``pause_at_stages``, ``include_ai_image_prompts`` …
+
+        It stops at ``pause_at_stages`` (default: before anything is scheduled).
+        """
+        return self._t.json("POST", "/omnichannel/jobs/bridge", json_body=fields) or {}
+
+    def dedupe_check(self, text: str, **fields: Any) -> Dict[str, Any]:
+        """How close a text is to what the account already has (``channel``, ``workspace``, ``item_id``)."""
+        return self._t.json("POST", "/omnichannel/dedupe/check", json_body={"text": text, **fields}) or {}
+
+    def content_published(self, post_id: str, url: str, title: str, **fields: Any) -> Dict[str, Any]:
+        """Hand over a published article (``summary``, ``locale``, ``keywords``): drafts are made, never posted."""
+        return self._t.json("POST", "/omnichannel/events/content-published", json_body={"post_id": post_id, "url": url, "title": title, **fields}) or {}
+
+    def calendar(self, campaign_id: str) -> Dict[str, Any]:
+        return self._t.json("GET", f"/omnichannel/campaigns/{_seg(campaign_id)}/calendar") or {}
+
+
+class _ContentJobs:
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self, status: Optional[str] = None, limit: Optional[int] = None) -> Dict[str, Any]:
+        return self._t.json("GET", "/content/jobs", query={"status": status, "limit": limit}) or {}
+
+    def get(self, job_id: str, since: Optional[int] = None) -> Dict[str, Any]:
+        """``since``: only log lines after this time (ms)."""
+        return self._t.json("GET", f"/content/jobs/{_seg(job_id)}", query={"since": since}) or {}
+
+    def pause(self, job_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/content/jobs/{_seg(job_id)}/pause", json_body={}) or {}
+
+    def resume(self, job_id: str, *, from_stage: Optional[str] = None, accept_credits: Optional[int] = None, **fields: Any) -> Dict[str, Any]:
+        """Also ``sources``, ``competitors``, ``allow_no_sources``, ``skip_media``."""
+        body = _given({"from_stage": from_stage, "accept_credits": accept_credits, **fields})
+        return self._t.json("POST", f"/content/jobs/{_seg(job_id)}/resume", json_body=body) or {}
+
+    def rewind(self, job_id: str, to_stage: str, run: bool = False) -> Dict[str, Any]:
+        return self._t.json("POST", f"/content/jobs/{_seg(job_id)}/rewind", json_body={"to_stage": to_stage, "run": run}) or {}
+
+    def cancel(self, job_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/content/jobs/{_seg(job_id)}/cancel", json_body={}) or {}
+
+    def reset(self, job_id: str, scope: str = "stage", stage: Optional[str] = None, run: Optional[bool] = None) -> Dict[str, Any]:
+        """``scope``: ``"stage"`` or ``"all"`` (``confirm`` = the job id is sent for you; the version before stays)."""
+        body = _given({"scope": scope, "confirm": job_id, "stage": stage or None, "run": run})
+        return self._t.json("POST", f"/content/jobs/{_seg(job_id)}/reset", json_body=body) or {}
+
+    def retry(self, job_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/content/jobs/{_seg(job_id)}/retry", json_body={}) or {}
+
+    def add_sources(self, job_id: str, sources: Optional[List[Dict[str, Any]]] = None, competitors: Optional[List[Any]] = None) -> Dict[str, Any]:
+        """Sources for a job waiting on them (``needs_sources``): it resumes."""
+        return self._t.json("POST", f"/content/jobs/{_seg(job_id)}/sources", json_body=_given({"sources": sources, "competitors": competitors})) or {}
+
+
+class _ContentPosts:
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self, **query: Any) -> Dict[str, Any]:
+        """``status``, ``q``, ``locale``, ``include_deleted``, ``limit``."""
+        return self._t.json("GET", "/content/posts", query=query) or {}
+
+    def create(self, **fields: Any) -> Dict[str, Any]:
+        return self._t.json("POST", "/content/posts", json_body=fields) or {}
+
+    def get(self, post_id: str, version: Optional[int] = None) -> Dict[str, Any]:
+        """The post (or an older ``version`` of it)."""
+        return self._t.json("GET", f"/content/posts/{_seg(post_id)}", query={"version": version}) or {}
+
+    def update(self, post_id: str, **fields: Any) -> Dict[str, Any]:
+        """Pass ``expected_version`` for optimistic locking."""
+        return self._t.json("PATCH", f"/content/posts/{_seg(post_id)}", json_body=fields) or {}
+
+    def delete(self, post_id: str, mode: str = "soft", confirm: Optional[str] = None, purge: bool = False, expected_version: Optional[int] = None) -> Dict[str, Any]:
+        """Soft delete (restorable), or ``mode="hard"`` with ``confirm`` = the post id; ``purge`` also drops the last snapshot."""
+        q = _given({"mode": mode, "confirm": confirm, "purge": True if purge else None})
+        return self._t.json("DELETE", f"/content/posts/{_seg(post_id)}", query=q, headers=_if_match(expected_version)) or {}
+
+    def versions(self, post_id: str) -> Dict[str, Any]:
+        return self._t.json("GET", f"/content/posts/{_seg(post_id)}/versions") or {}
+
+    def rollback(self, post_id: str, version: int, expected_version: Optional[int] = None) -> Dict[str, Any]:
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/rollback/{_version(version)}", json_body={}, headers=_if_match(expected_version)) or {}
+
+    def restore(self, post_id: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
+        """Bring back a soft-deleted post."""
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/restore", json_body={}, headers=_if_match(expected_version)) or {}
+
+
+class _ContentBlocks:
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def add(self, post_id: str, **fields: Any) -> Dict[str, Any]:
+        """``block``, ``after_block_id``, ``position`` (``"start"`` | ``"end"``), ``expected_version``."""
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/blocks", json_body=fields) or {}
+
+    def update(self, post_id: str, block_id: str, **fields: Any) -> Dict[str, Any]:
+        """Fields, or ``instruction=...`` alone to have the block rewritten."""
+        return self._t.json("PATCH", f"/content/posts/{_seg(post_id)}/blocks/{_seg(block_id)}", json_body=fields) or {}
+
+    def regenerate(self, post_id: str, block_id: str, instruction: str = "", **fields: Any) -> Dict[str, Any]:
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/blocks/{_seg(block_id)}/regenerate", json_body={"instruction": instruction, **fields}) or {}
+
+    def delete(self, post_id: str, block_id: str, item: Optional[int] = None, expected_version: Optional[int] = None) -> Dict[str, Any]:
+        """The whole block, or ``item`` (from 1): one FAQ question, list item, step or table row."""
+        return self._t.json("DELETE", f"/content/posts/{_seg(post_id)}/blocks/{_seg(block_id)}", query={"item": item}, headers=_if_match(expected_version)) or {}
+
+
+class ContentStudio:
+    """สตูดิโอคอนเทนต์ (Content studio: SEO · AEO · GEO · ASO): bridge jobs, posts as block documents, the 4-pillar audit, publish.
+
+    Behind the owner's switch, off by default: every route but ``on()`` answers 404 until it is on. The hero image
+    answers its price first (``needs_accept``) and is made only with ``accept_credits``; nothing is posted anywhere by
+    itself. Optimistic locking: pass ``expected_version`` (a field, or an argument where there is no body).
+    """
+
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+        self.jobs = _ContentJobs(t)
+        self.posts = _ContentPosts(t)
+        self.blocks = _ContentBlocks(t)
+
+    def on(self) -> bool:
+        """Whether the studio is open to this account (the one route that answers while the switch is off)."""
+        return (self._t.json("GET", "/content/on") or {}).get("on") is True
+
+    def overview(self) -> Dict[str, Any]:
+        return self._t.json("GET", "/content") or {}
+
+    def run_bridge(self, topic: str, **fields: Any) -> Dict[str, Any]:
+        """``locales``, ``sources``, ``aso_target_app_id``, ``pause_at_stages``, ``action``, ``at``, ``media``, ``publish``."""
+        return self._t.json("POST", "/content/jobs/bridge", json_body={"topic": topic, **fields}) or {}
+
+    def research(self, **fields: Any) -> Dict[str, Any]:
+        return self._t.json("POST", "/content/research", json_body=fields) or {}
+
+    def serp_gap(self, **fields: Any) -> Dict[str, Any]:
+        """``topic``, ``competitors``, ``locale``."""
+        return self._t.json("POST", "/content/serp-gap", json_body=fields) or {}
+
+    def outline(self, **fields: Any) -> Dict[str, Any]:
+        return self._t.json("POST", "/content/outline", json_body=fields) or {}
+
+    def site_graph(self) -> Dict[str, Any]:
+        return self._t.json("GET", "/content/site-graph") or {}
+
+    def outbox(self) -> Dict[str, Any]:
+        """The ``content.published`` events and their delivery."""
+        return self._t.json("GET", "/content/outbox") or {}
+
+    def update_meta(self, post_id: str, **fields: Any) -> Dict[str, Any]:
+        return self._t.json("PATCH", f"/content/posts/{_seg(post_id)}/meta", json_body=fields) or {}
+
+    def upsert_schema(self, post_id: str, type: Optional[str], payload: Dict[str, Any], schema_id: Optional[str] = None, **fields: Any) -> Dict[str, Any]:
+        """With ``schema_id`` that JSON-LD schema is changed (PATCH), without it one is added (POST)."""
+        body = _given({"type": type or None, "payload": payload, **fields})
+        if schema_id:
+            return self._t.json("PATCH", f"/content/posts/{_seg(post_id)}/schemas/{_seg(schema_id)}", json_body=body) or {}
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/schemas", json_body=body) or {}
+
+    def delete_schema(self, post_id: str, schema_id: str, expected_version: Optional[int] = None) -> Dict[str, Any]:
+        return self._t.json("DELETE", f"/content/posts/{_seg(post_id)}/schemas/{_seg(schema_id)}", headers=_if_match(expected_version)) or {}
+
+    def sync_links(self, post_id: str, **fields: Any) -> Dict[str, Any]:
+        """``links``, ``auto``."""
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/internal-links/sync", json_body=fields) or {}
+
+    def attach_aso(self, post_id: str, **fields: Any) -> Dict[str, Any]:
+        """``app_id``, ``store_keywords``, ``app_link``, ``title``, ``body``."""
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/aso", json_body=fields) or {}
+
+    def audit(self, post_id: str, pillars: Optional[List[str]] = None) -> Dict[str, Any]:
+        """The 4-pillar audit (all pillars, or the ones named)."""
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/audit", json_body={"pillars": pillars} if pillars else {}) or {}
+
+    def generate_media(self, post_id: str, accept_credits: Optional[int] = None, **fields: Any) -> Dict[str, Any]:
+        """The hero image: without ``accept_credits`` it answers the price (``needs_accept``); with it, it starts."""
+        body = _given({**fields, "accept_credits": accept_credits})
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/media/generate", json_body=body) or {}
+
+    def replace_media(self, post_id: str, url: str, alt: str, block_id: Optional[str] = None, **fields: Any) -> Dict[str, Any]:
+        """Your own image: in place of a media block (``block_id``), or as the hero."""
+        body = {"url": url, "alt": alt, **fields}
+        if block_id:
+            return self._t.json("PUT", f"/content/posts/{_seg(post_id)}/media/{_seg(block_id)}", json_body=body) or {}
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/media", json_body=body) or {}
+
+    def publish(self, post_id: str, target: Optional[str] = None, ping_indexnow: bool = False, generate_syndication: bool = False, **fields: Any) -> Dict[str, Any]:
+        """``target``: ``"export"`` or ``"khumly_blog"``; also ``site_base``, ``at``, ``expected_version``. Refused below the audit gate."""
+        body = {**fields, "ping_indexnow": ping_indexnow, "generate_syndication": generate_syndication, **({"target": target} if target else {})}
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/publish", json_body=body) or {}
+
+    def unpublish(self, post_id: str, confirm: Optional[str] = None) -> Dict[str, Any]:
+        """A live post needs ``confirm`` = its id."""
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/unpublish", json_body=_given({"confirm": confirm})) or {}
+
+    def syndicate(self, post_id: str) -> Dict[str, Any]:
+        """Make syndication drafts (text only, never posted)."""
+        return self._t.json("POST", f"/content/posts/{_seg(post_id)}/syndication", json_body={}) or {}
+
+    def get_syndication(self, post_id: str) -> Dict[str, Any]:
+        return self._t.json("GET", f"/content/posts/{_seg(post_id)}/syndication") or {}
+
+    def export(self, post_id: str, format: str = "all") -> Any:
+        """The post as ``"html"``, ``"md"`` or ``"json"`` (text), or ``"all"`` (a dict)."""
+        path = f"/content/posts/{_seg(post_id)}/export"
+        if format == "all":
+            return self._t.json("GET", path, query={"format": format}) or {}
+        resp = self._t.open("GET", path, query={"format": format}, accept="*/*")
+        try:
+            raw = resp.read()
+        except (socket.timeout, TimeoutError, OSError, HTTPException) as e:
+            raise _transport_error(e) from None
+        finally:
+            resp.close()
+        return raw.decode("utf-8")
+
+
 class ChatCompletionStream:
     """Chat-completions chunks (dicts). ``session_id`` is known before the first chunk."""
 
@@ -674,6 +1138,98 @@ class _Chat:
         self.completions = Completions(t)
 
 
+_MAX_PUBLISH_FILE = 100 * 1024 * 1024
+
+
+class _PublishItems:
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self, **query: Any) -> Dict[str, Any]:
+        """Filters: type, status, q, limit, offset."""
+        return self._t.json("GET", "/publish/items", query={k: v for k, v in query.items() if v is not None}) or {}
+
+    def create(self, type: str, title: str, **fields: Any) -> Dict[str, Any]:
+        """A draft listing: type "digital" or "api" (plugins and games are built in the assistant's chat)."""
+        return self._t.json("POST", "/publish/items", json_body={"type": type, "title": title, **fields}) or {}
+
+    def get(self, item_id: str) -> Dict[str, Any]:
+        return self._t.json("GET", f"/publish/items/{_seg(item_id)}") or {}
+
+    def update(self, item_id: str, **patch: Any) -> Dict[str, Any]:
+        return self._t.json("PATCH", f"/publish/items/{_seg(item_id)}", json_body=patch) or {}
+
+    def set_plans(self, item_id: str, plans: List[Dict[str, Any]], **fields: Any) -> Dict[str, Any]:
+        """Up to 6 plans (free, one_time, subscription, metered, pay_what_you_want)."""
+        return self._t.json("PUT", f"/publish/items/{_seg(item_id)}/plans", json_body={"plans": plans, **fields}) or {}
+
+    def set_api(self, item_id: str, **fields: Any) -> Dict[str, Any]:
+        """An API listing's upstream (your server, called through the gateway)."""
+        return self._t.json("PUT", f"/publish/items/{_seg(item_id)}/api", json_body=fields) or {}
+
+    def add_version(self, item_id: str, version: str, files: List[Dict[str, Any]], changelog: Optional[str] = None, release: bool = False) -> Dict[str, Any]:
+        """files: upload_file answers with a name each; the level-1 scan decides whether it is released now."""
+        body: Dict[str, Any] = {"version": version, "files": files, "release": release}
+        if changelog is not None:
+            body["changelog"] = changelog
+        return self._t.json("POST", f"/publish/items/{_seg(item_id)}/versions", json_body=body) or {}
+
+    def release(self, item_id: str, version: str) -> Dict[str, Any]:
+        """Release a version (releasing an older one rolls back)."""
+        return self._t.json("POST", f"/publish/items/{_seg(item_id)}/versions/{_seg(version)}/release", json_body={}) or {}
+
+    def publish(self, item_id: str, policy_version: str, accept_policy: bool = True) -> Dict[str, Any]:
+        """List it for sale with the seller policy accepted (428 policy_required names the current version)."""
+        return self._t.json("POST", f"/publish/items/{_seg(item_id)}/publish", json_body={"accept_policy": accept_policy, "policy_version": policy_version}) or {}
+
+    def unpublish(self, item_id: str) -> Dict[str, Any]:
+        return self._t.json("POST", f"/publish/items/{_seg(item_id)}/unpublish", json_body={}) or {}
+
+
+class Publish:
+    """Khumly Publish: sell digital files and APIs through your own storefront from outside.
+
+    The key needs publish:write (publish:read to read only). Listing needs the seller policy accepted, a paid
+    listing is reviewed first, and payout accounts and money stay in Khumly. 404 until Khumly opens it to the account.
+    """
+
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+        self.items = _PublishItems(t)
+
+    def overview(self) -> Dict[str, Any]:
+        return self._t.json("GET", "/publish") or {}
+
+    def storefront(self) -> Dict[str, Any]:
+        return self._t.json("GET", "/publish/storefront") or {}
+
+    def update_storefront(self, **fields: Any) -> Dict[str, Any]:
+        return self._t.json("PUT", "/publish/storefront", json_body=fields) or {}
+
+    def upload_file(self, data: Union[bytes, bytearray, memoryview, str, "os.PathLike[str]", Any], filename: Optional[str] = None, mime: Optional[str] = None) -> Dict[str, Any]:
+        """A file for a version (at most 100 MB): bytes, a path or a binary file object. Answers r2_key, sha256, bytes, content_type, name."""
+        if isinstance(data, (str, os.PathLike)) and not isinstance(data, (bytes, bytearray)):
+            path = os.fspath(data)
+            filename = filename or os.path.basename(path)
+            with open(path, "rb") as f:
+                payload = f.read(_MAX_PUBLISH_FILE + 1)
+        elif isinstance(data, (bytes, bytearray, memoryview)):
+            payload = bytes(data)
+        elif hasattr(data, "read"):
+            payload = data.read(_MAX_PUBLISH_FILE + 1)
+            filename = filename or os.path.basename(getattr(data, "name", "") or "") or None
+        else:
+            raise KhumlyError(0, "bad_request", "upload_file takes bytes, a path or a binary file object")
+        if not payload:
+            raise KhumlyError(0, "bad_request", "the file is empty")
+        if len(payload) > _MAX_PUBLISH_FILE:
+            raise KhumlyError(0, "too_large", "a file can be at most 100 MB")
+        name = filename or "file"
+        ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+        ctype = mime or _MIME.get(ext) or "application/octet-stream"
+        return self._t.json("POST", "/publish/files", data=payload, content_type=ctype, headers={"x-file-name": urllib.parse.quote(name, safe="")}, timeout=max(self._t.timeout, 600)) or {}
+
+
 class Khumly:
     """The Khumly Agent API client.
 
@@ -706,6 +1262,12 @@ class Khumly:
         self.flows = Flows(self._t)
         self.tools = Tools(self._t)
         self.plugins = Plugins(self._t)
+        self.omnichannel = Omnichannel(self._t)
+        """ปลั๊กอินออมนิแชนแนล: channels, the bridge, items, analytics, intel, ad plans (behind the owner's switch, off by default)."""
+        self.content = ContentStudio(self._t)
+        """สตูดิโอคอนเทนต์ (SEO · AEO · GEO · ASO): jobs, posts as blocks, audit, publish (behind the owner's switch, off by default)."""
+        self.publish = Publish(self._t)
+        """Khumly Publish: list digital files and APIs in your storefront from outside (key scope publish:write)."""
         self.chat = _Chat(self._t)
 
     @property

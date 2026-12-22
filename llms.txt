@@ -5,7 +5,7 @@
 > result, with streaming, files, approvals, scheduled tasks, flows and the agent's own tools. Zero dependencies,
 > Python 3.9+, typed, MIT.
 
-- Install: `pip install khumly` (this repository: version 0.2.0; PyPI: 0.1.0)
+- Install: `pip install khumly` (this repository: version 0.3.0; PyPI: 0.1.0)
 - Key: create one at https://my.khumly.com/developers ("API and SDK") and set `KHUMLY_API_KEY` on the server; a key acts as its owner and spends the owner's credits
 - Minimal use: `from khumly import Khumly; print(Khumly().run("Summarize sales for today").output_text)`
 - Main calls: `run`, `sessions.send_stream`, `sessions.stream`, `files.upload`, `approvals.answer`, `schedules.create`, `chat.completions.create`, `flows`, `tools.call`, `plugins.search`
