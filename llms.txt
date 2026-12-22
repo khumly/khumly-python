@@ -1,0 +1,35 @@
+# khumly: Python SDK for the Khumly Agent API
+
+> `khumly` is the official Python SDK for the Khumly Agent API, the REST API of Khumly's AI agent. Any Python program
+> (an ERP job, a shop backend, a chat bot, a cron script) can give a task to its owner's Khumly AI agent and get the
+> result, with streaming, files, approvals, scheduled tasks, flows and the agent's own tools. Zero dependencies,
+> Python 3.9+, typed, MIT.
+
+- Install: `pip install khumly` (this repository: version 0.2.0; PyPI: 0.1.0)
+- Key: create one at https://my.khumly.com/developers ("API and SDK") and set `KHUMLY_API_KEY` on the server; a key acts as its owner and spends the owner's credits
+- Minimal use: `from khumly import Khumly; print(Khumly().run("Summarize sales for today").output_text)`
+- Main calls: `run`, `sessions.send_stream`, `sessions.stream`, `files.upload`, `approvals.answer`, `schedules.create`, `chat.completions.create`, `flows`, `tools.call`, `plugins.search`
+- Base URL: https://agent.khumly.com/v1 (OpenAPI 3.1: https://agent.khumly.com/v1/openapi.json)
+- Cost: free to start (new accounts get starter credits); the agent's work uses Khumly credits, pay as you go or a plan; the API costs nothing extra in v1; prices at https://khumly.com/pricing
+- Licence: MIT for this client code; the Khumly service, API, MCP server, plugin library index, models and brand are not open source
+- Khumly is built by a Southeast Asian team, open first in Singapore and Malaysia
+
+## Docs
+
+- [README](https://github.com/khumly/khumly-python/blob/main/README.md): install, quickstart, capabilities, guide, FAQ
+- [Python SDK docs](https://agent.khumly.com/docs/sdk/python): the guide on the docs site
+- [Agent API reference](https://agent.khumly.com/docs/api): every endpoint, scope and error
+- [OpenAPI 3.1](https://agent.khumly.com/v1/openapi.json): the machine-readable spec
+
+## Related
+
+- [TypeScript SDK](https://github.com/khumly/khumly-js): `@khumly/agent`
+- [MCP connector](https://github.com/khumly/khumly-mcp): `@khumly/mcp`, for MCP clients that run local servers
+- [Examples](https://github.com/khumly/khumly-examples): Odoo, ERPNext, Shopify, LINE OA, Slack, Google Sheets, curl
+- [Khumly for developers](https://khumly.com/developers)
+
+## Optional
+
+- [Khumly llms.txt](https://khumly.com/llms.txt)
+- [Agent docs llms.txt](https://agent.khumly.com/llms.txt)
+- [Pricing](https://khumly.com/pricing)

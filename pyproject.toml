@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "khumly"
-version = "0.1.0"
+version = "0.2.0"
 description = "Official Python SDK for the Khumly Agent API: your Khumly AI agent inside any system."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.9"
 authors = [{ name = "Khumly", email = "hello@khumly.com" }]
-keywords = ["khumly", "ai", "agent", "sdk", "api", "openai-compatible", "sse"]
+keywords = ["khumly", "ai", "agent", "ai-agent", "agent-api", "sdk", "api", "chat-completions", "sse", "streaming"]
 classifiers = [
   "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",

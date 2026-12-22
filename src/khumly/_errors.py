@@ -23,7 +23,8 @@ class KhumlyError(Exception):
 
     ``status`` is the HTTP status, or 0 for client-side failures (``network_error``, ``request_timeout``,
     ``stream_interrupted``). ``code`` is the API's ``error.code``. ``retry_after`` is in seconds. For a ``timeout``
-    (504) ``message_id`` is the message that keeps running.
+    (504) ``message_id`` is the message that keeps running. For a ``forbidden`` (403) from a tool, ``required_scope`` is
+    the scope the key lacks (for example ``books:write``).
     """
 
     def __init__(
@@ -36,6 +37,7 @@ class KhumlyError(Exception):
         message_id: Optional[str] = None,
         session_id: Optional[str] = None,
         request_id: Optional[str] = None,
+        required_scope: Optional[str] = None,
         body: Any = None,
     ) -> None:
         super().__init__(message)
@@ -46,6 +48,7 @@ class KhumlyError(Exception):
         self.message_id = message_id
         self.session_id = session_id
         self.request_id = request_id
+        self.required_scope = required_scope
         self.body = body
 
     def __str__(self) -> str:
@@ -104,5 +107,6 @@ def error_from_response(status: int, reason: str, headers: Mapping[str, str], ra
         message_id=e.get("message_id") if isinstance(e.get("message_id"), str) else None,
         session_id=e.get("session_id") if isinstance(e.get("session_id"), str) else None,
         request_id=headers.get("x-request-id") or headers.get("cf-ray"),
+        required_scope=e.get("required_scope") if isinstance(e.get("required_scope"), str) else None,
         body=body,
     )

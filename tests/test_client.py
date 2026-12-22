@@ -15,14 +15,20 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
 
 from khumly import (  # noqa: E402
+    GROUP_SCOPES,
     DoneEvent,
     Khumly,
     KhumlyError,
     MessageResult,
+    MyPlugins,
+    PluginSearchResult,
     QueuedMessage,
     SSEDecoder,
     StoredEvent,
     TextEvent,
+    Tool,
+    ToolCallResult,
+    __version__,
     iter_sse,
 )
 
@@ -317,6 +323,136 @@ class TestCalls(Base):
             os.environ.pop("KHUMLY_API_KEY", None)
             if old is not None:
                 os.environ["KHUMLY_API_KEY"] = old
+
+
+TOOL = {
+    "object": "tool",
+    "name": "book_status",
+    "title": "Book status",
+    "description": "Where a book is",
+    "input_schema": {"type": "object", "properties": {"book_id": {"type": "string"}}, "required": ["book_id"]},
+    "annotations": {"readOnlyHint": True},
+    "group": "books",
+    "scope": "books:read",
+    "credits": "estimate_first",
+}
+
+
+class TestTools(Base):
+    def test_list_and_get(self) -> None:
+        self.route(lambda r, n: Reply(200, {"object": "list", "data": [TOOL]}) if r.path.endswith("/tools") else Reply(200, TOOL))
+        tools = self.client.tools.list()
+        self.assertEqual(len(tools), 1)
+        t = tools[0]
+        self.assertIsInstance(t, Tool)
+        self.assertEqual((t.name, t.group, t.scope, t.credits, t.read_only), ("book_status", "books", "books:read", "estimate_first", True))
+        self.assertEqual(t.input_schema["required"], ["book_id"])
+        self.assertEqual(t.raw, TOOL)
+        self.assertEqual((self.api.calls[0].method, self.api.calls[0].path), ("GET", "/v1/tools"))
+        self.assertEqual(self.api.calls[0].headers["authorization"], f"Bearer {KEY}")
+        self.assertEqual(self.client.tools.get("book_status").title, "Book status")
+        self.assertEqual(self.api.calls[1].path, "/v1/tools/book_status")
+        with self.assertRaises(KhumlyError) as cm:
+            self.client.tools.get("")
+        self.assertEqual(cm.exception.code, "bad_request")
+        self.assertEqual(len(self.api.calls), 2)
+
+    def test_call_answer_and_refusal(self) -> None:
+        def h(r: Req, n: int) -> Reply:
+            if n == 1:
+                return Reply(200, {"result": {"book_id": "b1", "state": "writing"}, "is_error": False})
+            return Reply(200, {"result": "Accept the price first: 3.20 USD", "is_error": True})
+
+        self.route(h)
+        ok = self.client.tools.call("book_status", {"book_id": "b1"})
+        self.assertIsInstance(ok, ToolCallResult)
+        self.assertEqual((ok.result, ok.is_error), ({"book_id": "b1", "state": "writing"}, False))
+        c = self.api.calls[0]
+        self.assertEqual((c.method, c.path), ("POST", "/v1/tools/book_status/call"))
+        self.assertEqual(c.headers["content-type"], "application/json")
+        self.assertEqual(c.json, {"arguments": {"book_id": "b1"}})
+        refused = self.client.tools.call("book_start")
+        self.assertEqual((refused.result, refused.is_error), ("Accept the price first: 3.20 USD", True))
+        self.assertEqual(self.api.calls[1].json, {"arguments": {}})
+
+    def test_call_errors(self) -> None:
+        def h(r: Req, n: int) -> Reply:
+            if n == 1:
+                return api_error(403, "forbidden", 'this key does not have the "books:write" scope', required_scope="books:write")
+            if n == 2:
+                return api_error(404, "not_found", "no tool nope for this key")
+            return api_error(413, "too_large", "arguments are too large (max 60000 characters)")
+
+        self.route(h)
+        with self.assertRaises(KhumlyError) as cm:
+            self.client.tools.call("book_start", {"title": "x"})
+        self.assertEqual((cm.exception.status, cm.exception.code, cm.exception.required_scope), (403, "forbidden", "books:write"))
+        with self.assertRaises(KhumlyError) as cm:
+            self.client.tools.get("nope")
+        self.assertEqual((cm.exception.status, cm.exception.code, cm.exception.required_scope), (404, "not_found", None))
+        with self.assertRaises(KhumlyError) as cm:
+            self.client.tools.call("book_build", {"big": "x"})
+        self.assertEqual((cm.exception.status, cm.exception.code), (413, "too_large"))
+        self.assertEqual(len(self.api.calls), 3)  # none retried
+
+    def test_call_budget_is_retried(self) -> None:
+        self.route(lambda r, n: api_error(429, "rate_limited", "too many tool calls with this key this minute", {"retry-after": "0"}) if n == 1 else Reply(200, {"result": [], "is_error": False}))
+        r = self.client.tools.call("flows_list")
+        self.assertEqual((r.result, r.is_error), ([], False))
+        self.assertEqual(len(self.api.calls), 2)
+
+    def test_plugins_search_and_mine(self) -> None:
+        hits = {
+            "mode_used": "words",
+            "places": {"khumly": "on", "market": "on", "world": "off"},
+            "items": [
+                {"ref": "khumly:find_deals", "title": "Find deals", "what": "Deals near you", "from": "khumly", "kind": "tool", "publisher": "Khumly", "offer": "included with Khumly"},
+                {"ref": "world:wl_1", "title": "PDF", "what": "PDFs", "from": "world", "kind": "mcp", "publisher": "x", "offer": "free", "check": "passed level 1", "works_on": ["desktop"], "needs_account": False, "can_add": True},
+            ],
+        }
+        mine = {"skills": [{"ref": "khumly:find_deals", "title": "Find deals", "calls": 4}], "plugins": [{"ref": "market:shop.pdf", "title": "PDF", "on": True, "source": "free", "calls": 2}]}
+
+        def h(r: Req, n: int) -> Reply:
+            if r.path.endswith("/mine"):
+                return Reply(200, {"result": mine, "is_error": False})
+            if r.query.get("q") == "nothing":
+                return Reply(200, {"result": "This account has no assistant yet.", "is_error": True})
+            return Reply(200, {"result": hits, "is_error": False})
+
+        self.route(h)
+        r = self.client.plugins.search("  make a PDF invoice ", limit=5, free=True, from_=["khumly", "market"], mode="meaning")
+        self.assertFalse(r.is_error)
+        self.assertIsInstance(r.result, PluginSearchResult)
+        self.assertEqual([x.ref for x in r.result.items], ["khumly:find_deals", "world:wl_1"])
+        self.assertEqual((r.result.items[0].from_, r.result.items[1].can_add, r.result.items[1].works_on), ("khumly", True, ["desktop"]))
+        self.assertEqual(r.result.places["world"], "off")
+        c = self.api.calls[0]
+        self.assertEqual((c.method, c.path), ("GET", "/v1/plugins/search"))
+        self.assertEqual(c.query, {"q": "make a PDF invoice", "limit": "5", "free": "true", "from": "khumly,market", "mode": "meaning"})
+        self.client.plugins.search("แปลงไฟล์เสียงเป็นข้อความ", from_="world")
+        self.assertEqual(self.api.calls[1].query, {"q": "แปลงไฟล์เสียงเป็นข้อความ", "from": "world"})
+        refused = self.client.plugins.search("nothing")
+        self.assertEqual((refused.is_error, refused.result), (True, "This account has no assistant yet."))
+        with self.assertRaises(KhumlyError) as cm:
+            self.client.plugins.search("  ")
+        self.assertEqual((cm.exception.code, cm.exception.status), ("bad_request", 0))
+        self.assertEqual(len(self.api.calls), 3)
+        m = self.client.plugins.mine()
+        self.assertIsInstance(m.result, MyPlugins)
+        self.assertEqual((m.result.plugins[0].ref, m.result.plugins[0].on, m.result.plugins[0].calls), ("market:shop.pdf", True, 2))
+        self.assertEqual((m.result.skills[0].ref, m.result.skills[0].calls), ("khumly:find_deals", 4))
+        self.assertEqual((self.api.calls[-1].method, self.api.calls[-1].path), ("GET", "/v1/plugins/mine"))
+
+    def test_version_and_scopes(self) -> None:
+        self.assertEqual(__version__, "0.2.0")
+        with open(os.path.join(os.path.dirname(__file__), "..", "pyproject.toml"), encoding="utf-8") as f:
+            self.assertIn('version = "0.2.0"', f.read())
+        self.route(lambda r, n: Reply(200, {"object": "list", "data": []}))
+        self.assertEqual(self.client.tools.list(), [])
+        self.assertEqual(self.api.calls[0].headers["x-khumly-sdk"], "python/0.2.0")
+        self.assertEqual(self.api.calls[0].headers["user-agent"], "khumly-python/0.2.0")
+        self.assertIn("books:write", GROUP_SCOPES)
+        self.assertNotIn("plugins:write", GROUP_SCOPES)
 
 
 S, M = "sess-1", "msg-1"

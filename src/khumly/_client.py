@@ -10,7 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from http.client import HTTPException, HTTPResponse
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Union
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Union
 
 from ._errors import KhumlyError, error_from_response, status_for_code
 from ._sse import SSEMessage, iter_sse
@@ -24,6 +24,8 @@ from ._types import (
     Me,
     MessageResult,
     Model,
+    MyPlugins,
+    PluginSearchResult,
     QueuedMessage,
     RunResult,
     Schedule,
@@ -31,6 +33,8 @@ from ._types import (
     SessionPage,
     StoredEvent,
     StreamEvent,
+    Tool,
+    ToolCallResult,
     Upload,
     WorkspaceFile,
     stream_event,
@@ -481,8 +485,130 @@ class Schedules:
         return self._t.json("POST", f"/schedules/{_seg(schedule_id)}/run", json_body={}) or {}
 
 
+class Flows:
+    """Flows: no-code automations like n8n. Runs and flows are plain dicts (see the API reference)."""
+
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self) -> List[Dict[str, Any]]:
+        return _unwrap(self._t.json("GET", "/flows"), "flows") or []
+
+    def get(self, flow_id: str) -> Dict[str, Any]:
+        """``{"flow", "doc", "webhooks", ...}``."""
+        return self._t.json("GET", f"/flows/{_seg(flow_id)}") or {}
+
+    def create(self, flow: Dict[str, Any]) -> Dict[str, Any]:
+        return self._t.json("POST", "/flows", json_body={"flow": flow}) or {}
+
+    def save(self, flow_id: str, flow: Dict[str, Any], version: Optional[int] = None) -> Dict[str, Any]:
+        """Save a new version; pass the ``version`` you edited (a newer one answers 409 ``conflict``)."""
+        body: Dict[str, Any] = {"flow": flow}
+        if version is not None:
+            body["version"] = version
+        return self._t.json("PUT", f"/flows/{_seg(flow_id)}", json_body=body) or {}
+
+    def set_enabled(self, flow_id: str, enabled: bool) -> Dict[str, Any]:
+        return self._t.json("PATCH", f"/flows/{_seg(flow_id)}", json_body={"enabled": enabled}) or {}
+
+    def delete(self, flow_id: str) -> None:
+        self._t.json("DELETE", f"/flows/{_seg(flow_id)}")
+
+    def run(self, flow_id: str, data: Any = None, *, trigger: Optional[str] = None, vars: Optional[Dict[str, Any]] = None, wait: Optional[int] = None) -> Dict[str, Any]:
+        """Start a run (the flow must be on). With ``wait`` (≤ 25 s) it answers once done or after that long."""
+        body: Dict[str, Any] = {"data": {} if data is None else data}
+        if trigger:
+            body["trigger"] = trigger
+        if vars:
+            body["vars"] = vars
+        if wait is not None:
+            body["wait"] = wait
+        return _unwrap(self._t.json("POST", f"/flows/{_seg(flow_id)}/run", json_body=body), "run") or {}
+
+    def runs(self, flow: Optional[str] = None, limit: Optional[int] = None) -> List[Dict[str, Any]]:
+        return _unwrap(self._t.json("GET", "/flows/runs", query={"flow": flow, "limit": limit}), "runs") or []
+
+    def get_run(self, run_id: str) -> Dict[str, Any]:
+        """``{"run", "steps", "outputs"}``."""
+        return self._t.json("GET", f"/flows/runs/{_seg(run_id)}") or {}
+
+    def stop_run(self, run_id: str) -> Dict[str, Any]:
+        return _unwrap(self._t.json("POST", f"/flows/runs/{_seg(run_id)}/stop", json_body={}), "run") or {}
+
+    def run_step(self, node: Dict[str, Any], input: Any = None, *, steps: Optional[Dict[str, Any]] = None, wait: Optional[int] = None) -> Dict[str, Any]:
+        """One Khumly step on its own (``node = {"type", "params"}``): ``{"run", "output"}`` or ``{"run", "poll"}``."""
+        body: Dict[str, Any] = {"node": node, "input": {} if input is None else input}
+        if steps:
+            body["steps"] = steps
+        if wait is not None:
+            body["wait"] = wait
+        return self._t.json("POST", "/flows/steps/run", json_body=body) or {}
+
+    def import_n8n(self, workflow: Dict[str, Any], *, save: bool = False, name: Optional[str] = None) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"workflow": workflow, "save": save}
+        if name:
+            body["name"] = name
+        return self._t.json("POST", "/flows/import/n8n", json_body=body) or {}
+
+    def export_n8n(self, flow_id: str) -> Dict[str, Any]:
+        return self._t.json("GET", f"/flows/{_seg(flow_id)}/export/n8n") or {}
+
+
+class Tools:
+    """The assistant's own tools for this key, by group (flows, books, series, audio, games, plugins).
+
+    A group shows once Khumly opens it, it is on for the account and the key has one of its scopes
+    (``<group>:read`` / ``<group>:write``).
+    """
+
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def list(self) -> List[Tool]:
+        """The tools this key may call (empty until a group is open for it)."""
+        r = _unwrap(self._t.json("GET", "/tools"), "data") or []
+        return [Tool.from_dict(x) for x in r if isinstance(x, dict)]
+
+    def get(self, name: str) -> Tool:
+        """One tool: its ``input_schema``, group, scope and credits. 404 ``not_found`` when the key has no such tool."""
+        return Tool.from_dict(self._t.json("GET", f"/tools/{_seg(name)}") or {})
+
+    def call(self, name: str, arguments: Optional[Dict[str, Any]] = None, *, timeout: Optional[float] = None) -> ToolCallResult[Any]:
+        """Call a tool as the key's owner, with the same checks and credits as in the app.
+
+        A tool's own refusal is an answer (``is_error`` True, ``result`` its message), not a raise; a missing write
+        scope raises ``forbidden`` (403) with ``required_scope``.
+        """
+        r = self._t.json("POST", f"/tools/{_seg(name)}/call", json_body={"arguments": {} if arguments is None else arguments}, timeout=timeout)
+        return ToolCallResult.from_dict(r)
+
+
+class Plugins:
+    """The plugin library (the ``plugins`` tool group, scope ``plugins:read``)."""
+
+    def __init__(self, t: _Transport) -> None:
+        self._t = t
+
+    def search(self, q: str, *, limit: Optional[int] = None, free: bool = False, from_: Union[str, Sequence[str], None] = None, mode: Optional[str] = None) -> ToolCallResult[PluginSearchResult]:
+        """Search Khumly's own tools, the marketplace and the open plugin library (``plugins_search``).
+
+        ``from_``: ``"khumly"``, ``"market"``, ``"world"`` or a list of them (default all three); ``free``: free and
+        included ones only; ``mode``: ``"words"`` (default) or ``"meaning"``. ``result`` is a ``PluginSearchResult``.
+        """
+        q = q.strip() if isinstance(q, str) else ""
+        if not q:
+            raise KhumlyError(0, "bad_request", "q is needed: what the task needs, in any language")
+        places = None if from_ is None else (from_ if isinstance(from_, str) else ",".join(from_))
+        r = self._t.json("GET", "/plugins/search", query={"q": q, "limit": limit, "free": "true" if free else None, "from": places, "mode": mode})
+        return ToolCallResult.from_dict(r, PluginSearchResult.from_dict)
+
+    def mine(self) -> ToolCallResult[MyPlugins]:
+        """The assistant's own plugins and skills (``plugins_mine``). ``result`` is a ``MyPlugins``."""
+        return ToolCallResult.from_dict(self._t.json("GET", "/plugins/mine"), MyPlugins.from_dict)
+
+
 class ChatCompletionStream:
-    """OpenAI-style chunks (dicts). ``session_id`` is known before the first chunk."""
+    """Chat-completions chunks (dicts). ``session_id`` is known before the first chunk."""
 
     def __init__(self, resp: HTTPResponse) -> None:
         self._resp = resp
@@ -533,7 +659,7 @@ class Completions:
         self._t = t
 
     def create(self, *, model: str = "khumly-agent", messages: List[Dict[str, Any]], stream: bool = False, session_id: Optional[str] = None, timeout: float = 660.0, **extra: Any) -> Any:
-        """OpenAI's chat.completions.create on your agent. Returns the completion dict, or a ``ChatCompletionStream``."""
+        """chat.completions.create (the standard chat-completions format) on your agent. Returns the completion dict, or a ``ChatCompletionStream``."""
         body: Dict[str, Any] = {"model": model, "messages": messages, **extra}
         headers = {"x-khumly-session": session_id} if session_id else None
         if stream:
@@ -577,6 +703,9 @@ class Khumly:
         self.approvals = Approvals(self._t)
         self.files = Files(self._t)
         self.schedules = Schedules(self._t)
+        self.flows = Flows(self._t)
+        self.tools = Tools(self._t)
+        self.plugins = Plugins(self._t)
         self.chat = _Chat(self._t)
 
     @property

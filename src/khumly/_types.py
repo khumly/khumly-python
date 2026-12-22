@@ -3,10 +3,52 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Dict, Generic, List, Literal, Optional, TypeVar, Union
 
 #: A message: plain text, or 1-20 blocks ``{"type": "text", "text": ...}`` / ``{"type": "image", "r2_key": ..., "mime": ...}``.
 Content = Union[str, List[Dict[str, Any]]]
+
+#: The groups of the assistant's own tools (``client.tools.list()``).
+ToolGroup = Literal["flows", "books", "series", "audio", "games", "plugins"]
+#: ``<group>:read`` for a group's read-only tools, ``<group>:write`` for the rest (write brings read).
+GroupScope = Literal[
+    "flows:read",
+    "flows:write",
+    "books:read",
+    "books:write",
+    "series:read",
+    "series:write",
+    "audio:read",
+    "audio:write",
+    "games:read",
+    "games:write",
+    "plugins:read",
+]
+#: What a key may do: the API's own routes (a new key has these four; ``flows`` also counts as ``flows:read`` and
+#: ``flows:write``) and the tool groups. Keys may also carry ``mcp`` and ``mcp:<scope>`` for Khumly's MCP server.
+Scope = Literal[
+    "chat",
+    "files",
+    "schedules",
+    "flows",
+    "flows:read",
+    "flows:write",
+    "books:read",
+    "books:write",
+    "series:read",
+    "series:write",
+    "audio:read",
+    "audio:write",
+    "games:read",
+    "games:write",
+    "plugins:read",
+]
+#: The group scopes, in order.
+GROUP_SCOPES = ("flows:read", "flows:write", "books:read", "books:write", "series:read", "series:write", "audio:read", "audio:write", "games:read", "games:write", "plugins:read")
+#: How a tool is paid: never credits, credits as it uses them, or a price to accept before paid work starts.
+CreditKind = Literal["free", "metered", "estimate_first"]
+
+T = TypeVar("T")
 
 
 def _s(v: Any, default: str = "") -> str:
@@ -234,6 +276,188 @@ class Schedule:
             last_error=_opt_s(d.get("last_error")),
             runs=int(d.get("runs") or 0),
             raw=d,
+        )
+
+
+# ─────────────────────────────── the assistant's tools ───────────────────────────────
+
+
+def _opt_b(v: Any) -> Optional[bool]:
+    return v if isinstance(v, bool) else None
+
+
+def _int(v: Any) -> int:
+    return v if isinstance(v, int) and not isinstance(v, bool) else 0
+
+
+@dataclass
+class Tool:
+    """One of the assistant's own tools, the same definition the assistant uses in the app."""
+
+    name: str
+    title: str = ""
+    #: What the tool does and how to call it (the assistant's own words, not always in English).
+    description: str = ""
+    #: JSON Schema of the ``arguments`` of ``tools.call``.
+    input_schema: Dict[str, Any] = field(default_factory=dict, repr=False)
+    annotations: Dict[str, Any] = field(default_factory=dict)
+    group: str = ""
+    #: The scope a call needs, for example ``books:read``.
+    scope: str = ""
+    #: ``free``, ``metered`` or ``estimate_first``.
+    credits: str = ""
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @property
+    def read_only(self) -> bool:
+        return self.annotations.get("readOnlyHint") is True
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "Tool":
+        schema, ann = d.get("input_schema"), d.get("annotations")
+        return cls(
+            _s(d.get("name")),
+            _s(d.get("title")),
+            _s(d.get("description")),
+            schema if isinstance(schema, dict) else {},
+            ann if isinstance(ann, dict) else {},
+            _s(d.get("group")),
+            _s(d.get("scope")),
+            _s(d.get("credits")),
+            d,
+        )
+
+
+@dataclass
+class ToolCallResult(Generic[T]):
+    """What a tool answered. ``is_error``: the tool refused or failed (for example a price to accept first), and
+    ``result`` is its message; a normal answer (HTTP 200), not a raised error."""
+
+    result: Any
+    is_error: bool = False
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: Any, parse: Any = None) -> "ToolCallResult[Any]":
+        d = d if isinstance(d, dict) else {}
+        is_error = d.get("is_error") is True
+        result = d.get("result")
+        if is_error:
+            result = result if isinstance(result, str) else ("" if result is None else str(result))
+        elif parse is not None and isinstance(result, dict):
+            result = parse(result)
+        return cls(result, is_error, d)
+
+
+@dataclass
+class PluginHit:
+    """One hit of ``plugins.search``. ``from_`` is where it was found: ``khumly``, ``market`` or ``world``."""
+
+    ref: str
+    title: str = ""
+    #: What it does.
+    what: str = ""
+    from_: str = ""
+    kind: str = ""
+    publisher: str = ""
+    #: How it is had, in words: "free", "included with Khumly", "buy once, from 4.99 USD", …
+    offer: str = ""
+    page: Optional[str] = None
+    #: Open-library hits: its level-1 check, where it works, whether it needs the user's own account, whether it can be added.
+    check: Optional[str] = None
+    works_on: List[str] = field(default_factory=list)
+    needs_account: Optional[bool] = None
+    can_add: Optional[bool] = None
+    why_not: Optional[str] = None
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "PluginHit":
+        return cls(
+            ref=_s(d.get("ref")),
+            title=_s(d.get("title")),
+            what=_s(d.get("what")),
+            from_=_s(d.get("from")),
+            kind=_s(d.get("kind")),
+            publisher=_s(d.get("publisher")),
+            offer=_s(d.get("offer")),
+            page=_opt_s(d.get("page")),
+            check=_opt_s(d.get("check")),
+            works_on=[x for x in d.get("works_on") or [] if isinstance(x, str)],
+            needs_account=_opt_b(d.get("needs_account")),
+            can_add=_opt_b(d.get("can_add")),
+            why_not=_opt_s(d.get("why_not")),
+            raw=d,
+        )
+
+
+@dataclass
+class PluginSearchResult:
+    items: List[PluginHit]
+    mode_used: str = "words"
+    #: Whether each place answered: ``{"khumly": "on", "market": "on" | "failed", "world": "on" | "off" | "failed"}``.
+    places: Dict[str, str] = field(default_factory=dict)
+    #: Set when nothing matched.
+    note: Optional[str] = None
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "PluginSearchResult":
+        places = d.get("places")
+        return cls(
+            [PluginHit.from_dict(h) for h in d.get("items") or [] if isinstance(h, dict)],
+            _s(d.get("mode_used"), "words"),
+            {k: v for k, v in places.items() if isinstance(v, str)} if isinstance(places, dict) else {},
+            _opt_s(d.get("note")),
+            d,
+        )
+
+
+@dataclass
+class MyPlugin:
+    """One plugin of the assistant's own library."""
+
+    ref: str
+    title: str = ""
+    #: Added and turned on (and, for a marketplace plugin, the account's right still runs).
+    on: bool = False
+    #: How the account has it: free, bought, rented, subscribed, trial, …
+    source: str = ""
+    #: When the account's right ends (ISO time), if it does.
+    until: Optional[str] = None
+    #: The account's right has ended.
+    ended: bool = False
+    calls: int = 0
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "MyPlugin":
+        return cls(_s(d.get("ref")), _s(d.get("title")), d.get("on") is True, _s(d.get("source")), _opt_s(d.get("until")), d.get("ended") is True, _int(d.get("calls")), d)
+
+
+@dataclass
+class PluginSkill:
+    """One of the plugins the assistant uses most, from its own work."""
+
+    ref: str
+    title: str = ""
+    calls: int = 0
+
+
+@dataclass
+class MyPlugins:
+    """``plugins.mine``: the assistant's library, and its skills."""
+
+    plugins: List[MyPlugin]
+    skills: List[PluginSkill] = field(default_factory=list)
+    raw: Dict[str, Any] = field(default_factory=dict, repr=False)
+
+    @classmethod
+    def from_dict(cls, d: Dict[str, Any]) -> "MyPlugins":
+        return cls(
+            [MyPlugin.from_dict(p) for p in d.get("plugins") or [] if isinstance(p, dict)],
+            [PluginSkill(_s(k.get("ref")), _s(k.get("title")), _int(k.get("calls"))) for k in d.get("skills") or [] if isinstance(k, dict)],
+            d,
         )
 
 
